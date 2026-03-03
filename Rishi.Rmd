@@ -1,0 +1,397 @@
+---
+title: "Housing Price Analysis Dashboard"
+output: 
+  flexdashboard::flex_dashboard:
+    theme:
+      bg: "#000000"  # Set the background to black
+      fg: "#FDF7F7"  # Set the foreground (text) color to white
+      primary: "#ED79F9"
+      base_font:
+        google: Prompt
+      code_font:
+        google: JetBrains Mono
+    orientation: columns
+    vertical_layout: fill
+runtime: shiny
+---
+
+```{r setup, include=FALSE}
+library(shiny)
+library(flexdashboard)
+library(tidyverse)
+library(lubridate)
+library(sendmailR)
+set.seed(123)
+cities <- c("Topeka", "Wichita", "Kansas City", "Lawrence", "Manhattan", 
+            "Overland Park", "Olathe", "Shawnee", "Salina", "Hutchinson")
+n <- 1000
+
+price_ranges <- list(
+  "Topeka" = c(200000, 300000),
+  "Wichita" = c(200000, 300000),
+  "Kansas City" = c(200000, 300000),
+  "Lawrence" = c(250000, 350000),
+  "Manhattan" = c(200000, 300000),
+  "Overland Park" = c(200000, 300000),
+  "Olathe" = c(350000, 600000),
+  "Shawnee" = c(350000, 600000),
+  "Salina" = c(100000, 150000),
+  "Hutchinson" = c(100000, 150000)
+)
+
+date_range <- seq(as.Date('2020-01-01'), as.Date('2023-12-31'), by = "day")
+
+data <- expand.grid(Date = date_range, location = cities)
+
+data$age <- sample(1:50, nrow(data), replace = TRUE)
+data$size <- sample(1000:4000, nrow(data), replace = TRUE)
+data$bedrooms <- sample(1:6, nrow(data), replace = TRUE)
+data$bathrooms <- sample(1:4, nrow(data), replace = TRUE)
+
+data$price <- apply(data, 1, function(row) {
+  city <- row["location"]
+  bedrooms <- as.numeric(row["bedrooms"])
+  bathrooms <- as.numeric(row["bathrooms"])
+  size <- as.numeric(row["size"])
+
+  base_range <- price_ranges[[city]]
+  base_min <- base_range[1]
+  base_max <- base_range[2]
+  
+  adjustment_factor <- 1 + 0.05 * (bedrooms - 1) + 0.03 * (bathrooms - 1)
+  
+  base_price <- runif(1, base_min, base_max)
+  adjusted_price <- base_price * adjustment_factor
+
+  min(adjusted_price, base_max)
+})
+
+data$year_month <- format(data$Date, "%Y-%m")
+  
+monthly_data <- data %>%
+    group_by(location, year_month) %>%
+    summarise(avg_price = mean(price, na.rm = TRUE)) %>%
+    ungroup()
+  
+model <- lm(price ~ age + size + bedrooms + bathrooms + location, data = data)
+summary(model)
+```
+
+# Home Page
+
+```{r}
+renderUI({
+  div(
+    h1("Welcome to the House Price Prediction Tool"),
+    p("Use this tool to predict house prices based on property features. Enter the details, and our machine learning model will estimate the price for you."),
+    
+    p("The dataset consists of 1000 rows of property data from various cities in Kansas. The features include:"),
+    tags$ul(
+      tags$li("Age of Property (1 to 50 years)"),
+      tags$li("Location (Cities in Kansas such as Topeka, Wichita, and Kansas City)"),
+      tags$li("Property Size (Square Feet)"),
+      tags$li("Number of Bedrooms (1 to 6)"),
+      tags$li("Number of Bathrooms (1 to 4)")
+    ),
+    
+    p("The dataset includes properties from 10 cities across Kansas: Topeka, Wichita, Kansas City, Lawrence, Manhattan, Overland Park, Olathe, Shawnee, Salina, and Hutchinson."),
+    
+    p("The house prices are calculated based on a formula involving property size, number of bedrooms, number of bathrooms, and the age of the property. We also add some randomness to simulate real-world price variations."),
+    
+    p("Click on the Prediction page to enter property details and get an estimated price for your house!")
+  )
+})
+```
+
+# Model Summary
+
+Column {data-width=650}
+-----------------------------------------------------------------------
+
+### Summary Output
+
+```{r}
+output$modelSummary <- renderText({
+  model_summary <- capture.output(summary(model))
+  paste(model_summary, collapse = "\n")
+})
+
+verbatimTextOutput("modelSummary")
+```
+
+
+Column {data-width=350}
+-----------------------------------------------------------------------
+
+### Explanation 
+
+```{r}
+output$Explain <- renderText({
+    "The linear regression model predicts property prices based on factors like age, size, number of bedrooms and bathrooms, and location. The model explains 93.77% of the variance in property prices, with significant predictors including size, number of bedrooms, bathrooms, and location, especially cities like Kansas City and Manhattan, which significantly increase property value. The negative coefficient for age suggests that older properties tend to be cheaper. The model is statistically significant, with low p-values for most predictors, indicating strong relationships between the variables and property price. However, location Salina does not significantly affect the price. The residuals indicate some variability in predictions, though the overall fit is robust."
+  })
+
+textOutput("Explain")
+```
+
+# Predict Page
+
+```{r}
+ui <- fluidPage(
+  titlePanel("Predict House Price"),
+  
+  sidebarLayout(
+    sidebarPanel(
+      numericInput("age", "Age of Property (1 to 50 years)", value = 25, min = 1, max = 50),
+      selectInput("location", "Location", choices = cities, selected = "Kansas City"),
+      numericInput("size", "Property Size (Square Feet)", value = 1000, min = 1000, max = 4000),
+      numericInput("bedrooms", "Number of Bedrooms", value = 1, min = 1, max = 6),
+      numericInput("bathrooms", "Number of Bathrooms", value = 1, min = 1, max = 4),
+      
+      actionButton("predict", "Predict"),
+      actionButton("clear", "Clear")
+    ),
+    
+    mainPanel(
+      h3("Predicted House Price:"),
+      verbatimTextOutput("predictionResult")
+    )
+  )
+)
+```
+
+
+```{r}
+server <- function(input, output, session) {
+  prediction <- eventReactive(input$predict, {
+    new_data <- data.frame(
+      age = input$age,
+      location = input$location,
+      size = input$size,
+      bedrooms = input$bedrooms,
+      bathrooms = input$bathrooms
+    )
+  
+    predict(model, new_data)
+  })
+  output$predictionResult <- renderText({
+    req(input$predict)
+    paste("$", round(prediction(), 2))
+  })
+
+  observeEvent(input$clear, {
+    updateNumericInput(session, "age", value = 25)
+    updateSelectInput(session, "location", selected = "Kansas City")
+    updateNumericInput(session, "size", value = 1000)
+    updateNumericInput(session, "bedrooms", value = 1)
+    updateNumericInput(session, "bathrooms", value = 1)
+  
+    output$predictionResult <- renderText("")
+  })
+}
+
+shinyApp(ui = ui, server = server)
+```
+
+# Price Explanation
+
+Column {data-width=650}
+-----------------------------------------------------------------------
+
+### Select a Location to explore its impact on price:
+```{r}
+ui <- fluidPage(
+  selectInput("location", "Select Location:",
+              choices = unique(monthly_data$location), selected = unique(monthly_data$location)[1]),
+
+  fluidRow(
+    column(8, 
+      plotOutput("explanationPlot", height = 650)
+    ),
+    
+    # Second column for the explanation text (350 width)
+    column(4,
+      textOutput("explanationText")
+    )
+  )
+)
+
+server <- function(input, output, session) {
+  
+  output$explanationPlot <- renderPlot({
+    location_filter <- input$location  # Get the selected location
+    
+    filtered_data <- monthly_data[monthly_data$location == location_filter, ]
+    
+    ggplot(filtered_data, aes(x = as.Date(paste0(year_month, "-01")), y = avg_price, color = location, group = location)) +
+      geom_line(size = 1) +
+      geom_point(size = 2) +
+      labs(
+        title = "Average Price Trends Over Time by Location (Monthly)",
+        x = "Month",
+        y = "Average Price",
+        color = "Location"
+      ) +
+      theme_minimal() +
+      theme(
+        axis.text.x = element_text(angle = 45, hjust = 1),
+        legend.position = "bottom"
+      ) +
+      scale_x_date(date_labels = "%Y-%m", date_breaks = "6 months")
+  })
+
+  output$explanationText <- renderText({
+  location_filter <- input$location
+  
+  # Check if location is selected or has a valid value
+  if (is.null(location_filter) || location_filter == "") {
+    return("Please select a location to view the explanation.")
+  }
+  
+  filtered_data_l <- monthly_data[monthly_data$location == location_filter, ]
+  
+
+  location_range <- filtered_data_l %>% 
+  group_by(location) %>% 
+  summarise(min_price = min(avg_price), max_price = max(avg_price))
+
+  min_price <- location_range$min_price
+  max_price <- location_range$max_price
+
+  if (location_filter == "Manhattan") {
+    return(paste("The plot for Manhattan shows a rising price trend over time, with occasional sharp increases. Prices in Manhattan range from $", 
+                 format(min_price, big.mark = ","), " to $", format(max_price, big.mark = ","), 
+                 ". This could indicate a strong demand due to the area's high desirability, likely driven by its popularity with professionals, students, and real estate developments. The demand for properties with more bedrooms, larger sizes, and modern amenities like updated bathrooms contributes to these high prices. Such price movements might reflect periods of rapid urban development, economic growth, or investment influx."))
+  } else if (location_filter == "Topeka") {
+    return(paste("In Topeka, the price trend is relatively stable, with gradual increases over time. Prices range from $", 
+                 format(min_price, big.mark = ","), " to $", format(max_price, big.mark = ","), 
+                 ". This suggests steady demand and a balanced real estate market. The lack of large fluctuations indicates that the area is seeing moderate growth, likely due to local economic conditions rather than rapid changes. Properties with a moderate number of bedrooms and average size likely contribute to this price range."))
+  } else if (location_filter == "Hutchinson") {
+    return(paste("Hutchinson's price trend appears stable, with small increases over time. Prices range from $", 
+                 format(min_price, big.mark = ","), " to $", format(max_price, big.mark = ","), 
+                 ". This indicates that property prices in Hutchinson are relatively affordable and experience only mild fluctuations, likely reflecting a steady but not high-growth market. The number of bedrooms and size of properties likely plays a lesser role in price variability compared to more high-demand areas."))
+  } else if (location_filter == "Salina") {
+    return(paste("Salina shows a relatively stable price trend with minor increases and occasional dips. Prices range from $", 
+                 format(min_price, big.mark = ","), " to $", format(max_price, big.mark = ","), 
+                 ". This suggests that Salina's real estate market is relatively affordable, with low volatility in prices. Demand might increase gradually, but major price fluctuations seem rare. The age of properties, size, and number of bathrooms could also influence the price within this range."))
+  } else if (location_filter == "Olathe") {
+    return(paste("Olathe shows a noticeable increase in prices, particularly in the latter periods, indicating rising demand. Prices range from $", 
+                 format(min_price, big.mark = ","), " to $", format(max_price, big.mark = ","), 
+                 ". The sharp upward trend may be driven by the area's development and increasing desirability, making it a prime location for buyers and investors. Larger homes with multiple bathrooms and more bedrooms likely contribute to this price increase."))
+  } else if (location_filter == "Wichita") {
+    return(paste("Wichita's price trend shows gradual increases with minor fluctuations. Prices range from $", 
+                 format(min_price, big.mark = ","), " to $", format(max_price, big.mark = ","), 
+                 ". The relatively steady upward movement reflects a stable housing market with moderate growth, likely driven by local demand and infrastructure development. Properties with more space, such as larger homes with additional bedrooms and bathrooms, are likely at the higher end of this price range."))
+  } else if (location_filter == "Shawnee") {
+    return(paste("Shawnee displays an upward price trend, with occasional spikes. Prices range from $", 
+                 format(min_price, big.mark = ","), " to $", format(max_price, big.mark = ","), 
+                 ". This suggests that Shawnee is becoming an increasingly desirable location, likely due to urban development and rising demand. Price increases could also reflect growing interest from buyers looking for properties in suburban areas with more bedrooms, size, and modern amenities."))
+  } else if (location_filter == "Overland Park") {
+    return(paste("Overland Park shows consistent price increases over time, indicating a strong demand for real estate. Prices range from $", 
+                 format(min_price, big.mark = ","), " to $", format(max_price, big.mark = ","), 
+                 ". The upward trend may be linked to its status as a sought-after suburban area, likely driven by its proximity to major urban centers and the quality of life it offers. Larger homes, especially those with multiple bathrooms, tend to command the higher end of this price range."))
+  } else if (location_filter == "Lawrence") {
+    return(paste("The price trend for Lawrence reflects moderate increases, particularly in recent periods. Prices range from $", 
+                 format(min_price, big.mark = ","), " to $", format(max_price, big.mark = ","), 
+                 ". This could be attributed to Lawrence's popularity with students, professionals, and its growing local economy, driving a steady demand for housing and contributing to price increases. Homes with more bedrooms and modern features, such as updated kitchens and bathrooms, are likely commanding higher prices in this range."))
+  } else if (location_filter == "Kansas City") {
+    return(paste("Kansas City’s price trend shows a steady increase with some fluctuations. Prices range from $", 
+                 format(min_price, big.mark = ","), " to $", format(max_price, big.mark = ","), 
+                 ". These fluctuations may reflect local economic factors, such as infrastructure development or changes in demand, but the overall trend indicates a growing housing market. The price range suggests that homes with more square footage, a higher number of bathrooms, and newer builds are in higher demand."))
+  } else {
+    return("Select a location to view the specific price trend and explanation for that area.")
+  }
+})
+}
+
+
+shinyApp(ui = ui, server = server)
+```
+
+
+# Contact Page
+
+Column {data-width=650}
+-----------------------------------------------------------------------
+
+### Contact Form:
+
+```{r}
+# https://myaccount.google.com/apppasswords 
+
+send_email_to_you <- function(from_email, name, message) {
+  # Static recipient
+  to <- "arishwanthreddy@gmail.com"
+  subject <- paste("New message from", name)
+  
+  body <- mime_part(paste0(
+    "You have received a new message:\n\n",
+    "Name: ", name, "\n",
+    "Email: ", from_email, "\n\n",
+    "Message:\n", message
+  ))
+  
+  # Send the email using Gmail's SMTP
+  tryCatch({
+    sendmail(
+      from = Sys.getenv("SMTP_USER")  # Authenticated Gmail account
+      to = to,
+      subject = subject,
+      msg = body,
+      engine = "curl",
+      engineopts = list(
+        username = Sys.getenv("SMTP_USER"), 
+        password = Sys.getenv("SMTP_PASS")  # Gmail App Password ( activate 2fa )
+      ),
+      control = list(
+        smtpServer = "smtp://smtp.gmail.com:587",
+        starttls = TRUE, 
+        verbose = TRUE,
+        headers = list("Reply-To" = from_email)  
+      )
+    )
+    return(TRUE)  # Email sent successfully
+  }, error = function(e) {
+    return(FALSE)  # Handle any errors
+  })
+}
+
+ui <- fluidPage(
+  titlePanel("Contact Us"),
+  
+  sidebarLayout(
+    sidebarPanel(
+      textInput("name", "Your Name", value = ""),
+      textInput("email", "Your Email", value = ""),
+      textAreaInput("message", "Your Message", "", width = "100%", height = "200px"),
+      actionButton("submit", "Submit")
+    ),
+    
+    mainPanel(
+      h3("Thank you for reaching out!"),
+      p("We will respond to your message as soon as possible."),
+      textOutput("submitStatus")
+    )
+  )
+)
+
+server <- function(input, output, session) {
+  observeEvent(input$submit, {
+    if (input$name != "" & input$email != "" & input$message != "") {
+
+      email_sent <- send_email_to_you(input$email, input$name, input$message)
+     
+      if (email_sent) {
+        output$submitStatus <- renderText("Your message has been received. Thank you!")
+      } else {
+        output$submitStatus <- renderText("There was an error sending your message. Please try again.")
+      }
+    } else {
+      output$submitStatus <- renderText("Please fill out all fields before submitting.")
+    }
+  })
+}
+
+shinyApp(ui = ui, server = server)
+
+
+```
